@@ -102,6 +102,8 @@
   .help p, .help li { line-height: 1.7; }
   .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: #333; color: #fff; padding: 10px 18px; border-radius: 6px; font-size: 14px; opacity: 0; transition: opacity .3s; pointer-events: none; z-index: 50; }
   .toast.show { opacity: .95; }
+  .undo-bar { position: fixed; bottom: 64px; left: 50%; transform: translateX(-50%); background: #333; color: #fff; padding: 8px 10px 8px 16px; border-radius: 6px; font-size: 14px; display: flex; gap: 12px; align-items: center; z-index: 51; }
+  button.btn:disabled { opacity: .45; cursor: default; background: #fff; }
 
   /* ===== 印刷 ===== */
   @media print {
@@ -198,6 +200,7 @@
               <div class="row">
                 <button class="btn" id="btnRemind">未提出のクラスを文にする</button>
                 <button class="btn" onclick="window.print()">印刷</button>
+                <button class="btn danger" id="btnResetDone" title="この提出物のチェックをすべて外して、未提出に戻します">すべて未提出に戻す</button>
               </div>
               <div id="remindArea" class="hidden">
                 <textarea class="copybox" id="remindText"></textarea>
@@ -294,6 +297,7 @@
         <li>提出物のタブを選び、受け取ったクラスの枠を押します。タブには締切と提出数（例：5/16）が出ます。締切を過ぎて未提出があるタブは上が赤くなります。緑になり、今日の日付が入ります。</li>
         <li>締切を過ぎても未提出のクラスは赤で表示されます。</li>
         <li>「未提出のクラスを文にする」で、催促の連絡に使える文ができます。</li>
+        <li>付けたチェックをまとめて外したいときは「すべて未提出に戻す」を押します。提出日も消えます。押した直後なら、下に出る「元に戻す」で戻せます。</li>
       </ul>
       <h3>④ 全体を見る</h3>
       <ul>
@@ -311,6 +315,8 @@
 </main>
 
 <div class="toast" id="toast"></div>
+<!-- リセットの直後に出る「元に戻す」（v1.3）。10秒で消える -->
+<div class="undo-bar hidden no-print" id="undoBar"><span></span><button class="btn" id="btnUndoReset">元に戻す</button></div>
 
 <script>
 /* =========================================================
@@ -320,7 +326,7 @@
    データは localStorage（キー：teishutsu_data）に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.2';
+const APP_VERSION = '1.3';
 const STORAGE_KEY = 'teishutsu_data';
 const DEFAULT_KINDS = ['書類（週案・指導要録など）', '集金・調査の回答', '通知表・所見', 'その他'];
 
@@ -500,6 +506,8 @@ function renderDetail() {
       us.filter(c => c.grade === g).map(card).join('') + '</div></div>').join('');
   }
   document.getElementById('cardsArea').innerHTML = html;
+  // 提出済が1つもなければ、リセットボタンは押せないようにする（v1.3）
+  document.getElementById('btnResetDone').disabled = p.n === 0;
 
   // 枠を押す → 提出済／未提出を切り替える
   document.querySelectorAll('#cardsArea .card').forEach(card => card.addEventListener('click', () => {
@@ -518,6 +526,39 @@ function toggleDone(item, cid) {
   else item.done[cid] = todayStr();
   save();
 }
+
+// すべて未提出に戻す（v1.3）
+// 今表示している単位（学級ごと＝クラス、学年ごと＝学年）のチェックだけを外す。
+// 単位を切り替えて隠れている記録は消さない（v1.2 の「単位を戻せば元どおり」を守るため）
+let lastReset = null;   // 直前のリセットの内容（「元に戻す」用）
+document.getElementById('btnResetDone').addEventListener('click', () => {
+  const it = state.items.find(x => x.id === selectedId);
+  if (!it) return;
+  const doneUnits = units(it).filter(u => it.done[u.id]);
+  if (doneUnits.length === 0) { toast('提出済のものはありません'); return; }
+  if (!confirm(`「${it.name}」の提出済 ${doneUnits.length}件 をすべて未提出に戻します。提出日も消えます。よろしいですか？`)) return;
+  const removed = {};
+  doneUnits.forEach(u => { removed[u.id] = it.done[u.id]; delete it.done[u.id]; });
+  lastReset = { itemId: it.id, removed };
+  save(); renderItems();
+  showUndo(`${doneUnits.length}件を未提出に戻しました`);
+});
+// リセットの直後だけ出る「元に戻す」
+function showUndo(msg) {
+  const box = document.getElementById('undoBar');
+  box.querySelector('span').textContent = msg;
+  box.classList.remove('hidden');
+  clearTimeout(box._timer);
+  box._timer = setTimeout(() => { box.classList.add('hidden'); lastReset = null; }, 10000);
+}
+document.getElementById('btnUndoReset').addEventListener('click', () => {
+  const box = document.getElementById('undoBar');
+  box.classList.add('hidden');
+  if (!lastReset) return;
+  const it = state.items.find(x => x.id === lastReset.itemId);
+  if (it) { Object.assign(it.done, lastReset.removed); selectedId = it.id; save(); renderItems(); toast('元に戻しました'); }
+  lastReset = null;
+});
 
 // 未提出のクラスを催促の文にする
 document.getElementById('btnRemind').addEventListener('click', () => {
