@@ -60,6 +60,12 @@
   .item-tab.complete { opacity: .75; }
   .item-tab.add { background: var(--blue); color: #fff; border-color: var(--blue); font-weight: bold; align-self: flex-end; }
   .item-tab.add:hover { background: #245a94; }
+  /* タブの入れ替え（v1.4）：ドラッグ中の見た目と、入る場所の青い線 */
+  .item-tab[data-id] { touch-action: none; user-select: none; }
+  .item-tab.dragging { opacity: .4; }
+  .item-tab.drop-before { box-shadow: -4px 0 0 var(--blue); }
+  .item-tab.drop-after { box-shadow: 4px 0 0 var(--blue); }
+  .item-tabs.drag-on, .item-tabs.drag-on .item-tab { cursor: grabbing; }
   #tab-items #detailPanel, #tab-items #formPanel { border-top-left-radius: 0; }
   .grade-block { margin-bottom: 10px; }
   .grade-block h3 { font-size: 14px; margin: 0 0 5px; color: var(--sub); }
@@ -138,6 +144,8 @@
       <div class="row" style="margin-bottom:6px">
         <select id="filterKind"><option value="">すべての種類</option></select>
         <label class="muted"><input type="checkbox" id="showDone"> 全クラス提出済のタブも表示</label>
+        <span class="muted" id="orderNote"></span>
+        <button class="btn hidden" id="btnOrderDue">締切順に並べ直す</button>
       </div>
       <div class="item-tabs" id="itemList"></div>
       <p class="muted" id="emptyList">提出物がまだありません。「＋ 提出物を追加」から登録してください。</p>
@@ -296,6 +304,7 @@
       <ul>
         <li>提出物のタブを選び、受け取ったクラスの枠を押します。タブには締切と提出数（例：5/16）が出ます。締切を過ぎて未提出があるタブは上が赤くなります。緑になり、今日の日付が入ります。</li>
         <li>締切を過ぎても未提出のクラスは赤で表示されます。</li>
+        <li>タブはドラッグで入れ替えられます（タブレットは指で押したまま動かします）。入れ替えると「自分で並べた順」になり、新しい提出物は右の端に入ります。「締切順に並べ直す」で締切の近い順に戻せます。</li>
         <li>「未提出のクラスを文にする」で、催促の連絡に使える文ができます。</li>
         <li>付けたチェックをまとめて外したいときは「すべて未提出に戻す」を押します。提出日も消えます。押した直後なら、下に出る「元に戻す」で戻せます。</li>
       </ul>
@@ -326,7 +335,7 @@
    データは localStorage（キー：teishutsu_data）に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.3';
+const APP_VERSION = '1.4';
 const STORAGE_KEY = 'teishutsu_data';
 const DEFAULT_KINDS = ['書類（週案・指導要録など）', '集金・調査の回答', '通知表・所見', 'その他'];
 
@@ -335,9 +344,11 @@ const DEFAULT_KINDS = ['書類（週案・指導要録など）', '集金・調�
 // items:   [{ id, name, kind, due:'YYYY-MM-DD', memo, unit, target:[classId], grades:[学年], done:{ 単位のid:'YYYY-MM-DD' }, created }]
 //   unit：'class'＝学級ごと（done のキーはクラスの id）、'grade'＝学年ごと（done のキーは 'g3' など。g0 は特別支援学級）
 //   v1.1 までの提出物は unit がないので、学級ごととして扱う
+//   order：自分で並べた順の番号（v1.4。タブを入れ替えたときに付く）
 let state = {
   version: APP_VERSION,
   defaultUnit: 'class',             // 新しく作る提出物の初めの単位（v1.2）
+  tabOrder: 'due',                  // タブの並び順（v1.4）：'due'＝締切順、'manual'＝自分で並べた順（item.order の小さい順）
   gradeCounts: [0, 0, 0, 0, 0, 0],  // 1〜6年の組の数
   specials: [],                     // 特別支援学級の名前
   classes: [],
@@ -411,6 +422,29 @@ function progress(item) {
   return { n, total: us.length, complete: us.length > 0 && n === us.length };
 }
 
+// 提出物の並べ方（v1.4）。タブと一覧表で同じ順にする
+// 締切順：締切の近い順、締切なしは最後。自分で並べた順：order の小さい順（番号がなければ最後）
+function sortItems(list) {
+  const byDue = (a, b) => (a.due || '9999') < (b.due || '9999') ? -1 : (a.due || '9999') > (b.due || '9999') ? 1 : a.created - b.created;
+  if (state.tabOrder !== 'manual') return list.slice().sort(byDue);
+  return list.slice().sort((a, b) => ((a.order ?? Infinity) - (b.order ?? Infinity)) || a.created - b.created);
+}
+// id の提出物を、targetId の前（after なら後ろ）へ動かす。隠れているタブも含めた全体の順で番号を付け直す
+function moveItem(id, targetId, after) {
+  const all = sortItems(state.items);
+  const it = all.find(x => x.id === id);
+  if (!it || id === targetId) return;
+  all.splice(all.indexOf(it), 1);
+  const idx = all.findIndex(x => x.id === targetId);
+  if (idx < 0) return;
+  all.splice(idx + (after ? 1 : 0), 0, it);
+  all.forEach((x, i) => x.order = i);
+  const first = state.tabOrder !== 'manual';
+  state.tabOrder = 'manual';
+  save(); renderItems();
+  if (first) toast('タブを「自分で並べた順」にしました');
+}
+
 // ---------- タブ切り替え ----------
 document.querySelectorAll('nav button').forEach(b => {
   b.addEventListener('click', () => showTab(b.dataset.tab));
@@ -439,10 +473,10 @@ function renderItems() {
   renderKindSelects();
   const kind = document.getElementById('filterKind').value;
   const showDone = document.getElementById('showDone').checked;
-  const list = state.items
+  const shown = state.items
     .filter(it => !kind || it.kind === kind)
-    .filter(it => showDone || !progress(it).complete || it.id === selectedId)
-    .sort((a, b) => (a.due || '9999') < (b.due || '9999') ? -1 : (a.due || '9999') > (b.due || '9999') ? 1 : a.created - b.created);
+    .filter(it => showDone || !progress(it).complete || it.id === selectedId);
+  const list = sortItems(shown);
 
   // 選んでいるタブが表示されていなければ、先頭のタブを選ぶ
   if (!list.some(it => it.id === selectedId) && document.getElementById('formPanel').classList.contains('hidden')) {
@@ -463,12 +497,62 @@ function renderItems() {
     </button>`;
   }).join('') + '<button class="item-tab add" id="btnNew">＋ 提出物を追加</button>';
   document.querySelectorAll('#itemList .item-tab[data-id]').forEach(tb => tb.addEventListener('click', () => {
+    if (suppressTabClick) return;   // ドラッグで入れ替えた直後は、タブを選ばない
     selectedId = tb.dataset.id; hideForm(); renderItems();
   }));
+  enableTabDrag();
+  // 並び順の表示（v1.4）
+  const manual = state.tabOrder === 'manual';
+  document.getElementById('orderNote').textContent = state.items.length < 2 ? ''
+    : manual ? '並び順：自分で並べた順（ドラッグで入れ替え）' : '並び順：締切の近い順（タブはドラッグで入れ替えられます）';
+  document.getElementById('btnOrderDue').classList.toggle('hidden', !manual);
   document.getElementById('btnNew').addEventListener('click', () => showForm(null, false));
   renderDetail();
 }
 document.getElementById('filterKind').addEventListener('change', renderItems);
+document.getElementById('btnOrderDue').addEventListener('click', () => {
+  state.tabOrder = 'due'; save(); renderItems(); toast('締切の近い順に並べ直しました');
+});
+
+// タブのドラッグ（v1.4）。マウスでもタブレットの指でも動くように pointer イベントで作る
+// 少し（8px）動かしたらドラッグ開始。離した位置のタブの左半分なら前、右半分なら後ろに入れる
+let suppressTabClick = false;
+function enableTabDrag() {
+  const bar = document.getElementById('itemList');
+  bar.querySelectorAll('.item-tab[data-id]').forEach(tb => tb.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    const sx = e.clientX, sy = e.clientY;
+    let dragging = false, target = null, after = false;
+    const clearMarks = () => bar.querySelectorAll('.drop-before, .drop-after').forEach(x => x.classList.remove('drop-before', 'drop-after'));
+    const move = ev => {
+      if (!dragging) {
+        if (Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) < 8) return;
+        dragging = true; tb.classList.add('dragging'); bar.classList.add('drag-on');
+      }
+      clearMarks(); target = null;
+      const el = document.elementFromPoint(ev.clientX, ev.clientY);
+      const over = el && el.closest('#itemList .item-tab[data-id]');
+      if (over && over !== tb) {
+        const r = over.getBoundingClientRect();
+        after = ev.clientX > r.left + r.width / 2;
+        over.classList.add(after ? 'drop-after' : 'drop-before');
+        target = over.dataset.id;
+      }
+    };
+    const up = () => {
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', up);
+      document.removeEventListener('pointercancel', up);
+      if (!dragging) return;
+      suppressTabClick = true; setTimeout(() => suppressTabClick = false, 0);
+      clearMarks(); tb.classList.remove('dragging'); bar.classList.remove('drag-on');
+      if (target) moveItem(tb.dataset.id, target, after);
+    };
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', up);
+    document.addEventListener('pointercancel', up);
+  }));
+}
 document.getElementById('showDone').addEventListener('change', renderItems);
 
 // 右の詳細：クラスごとの枠
@@ -677,6 +761,8 @@ document.getElementById('btnSaveItem').addEventListener('click', () => {
     selectedId = editingId;
   } else {
     const it = Object.assign({ id: uid(), done: {}, created: Date.now() }, data);
+    // 自分で並べた順のときは、新しいタブを右の端に置く（v1.4）
+    if (state.tabOrder === 'manual') it.order = Math.max(-1, ...state.items.map(x => x.order ?? -1)) + 1;
     state.items.push(it);
     selectedId = it.id;
   }
@@ -696,8 +782,7 @@ document.getElementById('btnDelete').addEventListener('click', () => {
 // =========================================================
 function renderMatrix() {
   const showDone = document.getElementById('mShowDone').checked;
-  const items = state.items.filter(it => showDone || !progress(it).complete)
-    .sort((a, b) => (a.due || '9999') < (b.due || '9999') ? -1 : 1);
+  const items = sortItems(state.items.filter(it => showDone || !progress(it).complete));   // タブと同じ順（v1.4）
   const area = document.getElementById('matrixArea');
   if (state.classes.length === 0) { area.innerHTML = '<p class="muted">クラスがまだありません。</p>'; return; }
   if (items.length === 0) { area.innerHTML = '<p class="muted">表示する提出物がありません。</p>'; return; }
@@ -806,7 +891,7 @@ document.getElementById('restoreFile').addEventListener('change', e => {
       const data = JSON.parse(reader.result);
       if (!Array.isArray(data.classes) || !Array.isArray(data.items)) throw new Error('形式が違います');
       if (!confirm('今のデータを、このファイルの内容に置き換えます。よろしいですか？')) return;
-      state = Object.assign({ defaultUnit: 'class', gradeCounts: [0, 0, 0, 0, 0, 0], specials: [], kinds: DEFAULT_KINDS.slice() }, data);
+      state = Object.assign({ defaultUnit: 'class', tabOrder: 'due', gradeCounts: [0, 0, 0, 0, 0, 0], specials: [], kinds: DEFAULT_KINDS.slice() }, data);
       selectedId = null; save(); renderSettings(); toast('復元しました');
     } catch (err) {
       toast('このファイルは読み込めませんでした');
